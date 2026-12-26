@@ -36,20 +36,21 @@ REGION_ALIAS = {
 
 
 def get(url, params):
-    """https 로 먼저, 안 되면 http 로. 각각 두 번씩 시도합니다."""
+    """https 로 최대 세 번 시도합니다. 한 번에 30초까지만 기다립니다."""
     q = "?" + urllib.parse.urlencode(params)
-    urls = [url, url.replace("https://", "http://", 1)] if url.startswith("https://") else [url]
+    host = urllib.parse.urlparse(url).netloc
     last = None
-    for u in urls:
-        for _ in range(2):
-            try:
-                req = urllib.request.Request(u + q, headers={"User-Agent": "Mozilla/5.0 gongchae-bot"})
-                with urllib.request.urlopen(req, timeout=90) as res:
-                    return res.read().decode("utf-8", errors="replace")
-            except Exception as e:
-                last = e
-                time.sleep(5)
-    raise RuntimeError(f"서버 응답 없음 ({u.split('/')[2]}): {last}")
+    for attempt in range(1, 4):
+        try:
+            req = urllib.request.Request(url + q, headers={"User-Agent": "Mozilla/5.0 gongchae-bot"})
+            with urllib.request.urlopen(req, timeout=30) as res:
+                return res.read().decode("utf-8", errors="replace")
+        except Exception as e:
+            last = e
+            print(f"::warning::{host} 요청 실패 ({attempt}/3): {e}", flush=True)
+            if attempt < 3:
+                time.sleep(3 * attempt)
+    raise RuntimeError(f"서버 응답 없음 ({host}): {last}")
 
 
 def pick(rec, *names):
@@ -228,6 +229,14 @@ def clean(jobs, keys, label):
     return good
 
 
+def existing_count():
+    try:
+        with open(OUT, encoding="utf-8") as f:
+            return int(json.load(f).get("count") or 0)
+    except Exception:
+        return 0
+
+
 def main():
     os.makedirs(DOCS, exist_ok=True)
     alio_key = os.environ.get("JOB_API_KEY", "").strip()
@@ -249,6 +258,11 @@ def main():
             notes.append(f"{label}: 실패 - {e}")
 
     if not jobs:
+        # 두 출처가 모두 일시적으로 응답하지 않으면 기존 데이터를 지우지 않고
+        # 경고만 남긴 채 다음 정기 실행을 기다립니다.
+        if existing_count() > 0:
+            print("::warning::새 공고를 받지 못해 기존 docs/jobs.json 을 유지합니다.\n" + "\n".join(notes), flush=True)
+            return
         sys.exit("저장할 공고가 없습니다.\n" + "\n".join(notes))
 
     jobs.sort(key=lambda j: (j["end"], j["org"]))
